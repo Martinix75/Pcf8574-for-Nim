@@ -16,7 +16,7 @@ A small, dependency-free (besides [picostdlib](https://github.com/Martinix75/pic
 | **Target** | RP2040 / RP2350 |
 | **Depends** | picostdlib >= 0.4.0 |
 | **Bus** | I2C, up to 100 kHz |
-| **Tested** | Nim 2.2.6 |
+| **Tested** | Nim 2.2.6, Raspberry Pi Pico (RP2040): hardware test 43/43 OK |
 | **License** | MIT |
 
 ---
@@ -204,6 +204,8 @@ All `bool` results of writes are `{.discardable.}`.
 - New: per-device polarity (`inverted`) and optional I2C timeout.
 - Writes return `bool` (ACK), discardable.
 - Nim 2.x: removed deprecated `unsafeAddr`.
+- The library imports only `hardware/i2c` (no "imported and not used" warnings).
+- Tested on hardware (RP2040), see `test_pcf8574.nim`.
 
 ### 2.0.0
 - Adapted to picostdlib >= 0.4.0, object instead of `ref`.
