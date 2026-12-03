@@ -17,6 +17,7 @@
                https://www.nxp.com/docs/en/data-sheet/PCF8574_PCF8574A.pdf
  Version     : 2.1.0
  Tested      : Nim 2.2.6, picostdlib (experimental branch)
+               Raspberry Pi Pico (RP2040), hardware test 43/43 OK
  Author      : Martin Andrea (Martinix75)
                https://github.com/Martinix75/Raspberry_Pico/tree/main/Libs/pcf8574
 ---------------------------------------------------------------------
@@ -45,12 +46,20 @@
 =====================================================================
 ]#
 
-import picostdlib
-import picostdlib/pico/[stdio, time]
-import picostdlib/hardware/[gpio, i2c]
+## Module to manage the PCF8574.
+## Allows you to read and write either individual bits, or whole bytes.
+##
+## Polarity: by default (`inverted = true`) writes use active-low logic,
+## i.e. a logical 1 / `on` puts the pin LOW (typical: LED to Vcc).
+## Reads always return the real electrical level (1 = pin HIGH).
+## Pins used as inputs must be declared with `setInput`, so that every
+## write keeps them at 1 (the PCF8574 has no direction register).
+
+#import picostdlib/[stdio, gpio, i2c, time]
+import picostdlib/hardware/i2c
 
 const
-  pcf8574Ver* = "2.1.0" # bug fix shadow/writeBit/readByte/setLow-High, Nim 2.x  # [~]
+  pcf8574Ver* = "2.1.0" # bug fix shadow/writeBit/readByte/setLow-High, Nim 2.x
   p0*: byte = 0x01 #create a bit mask
   p1*: byte = p0 shl 1
   p2*: byte = p0 shl 2
@@ -59,121 +68,124 @@ const
   p5*: byte = p0 shl 5
   p6*: byte = p0 shl 6
   p7*: byte = p0 shl 7
-  pAll*: byte = 0xFF # all the pins                                   # [+]
+  pAll*: byte = 0xFF # all the pins
 
 type
   Pcf8574* = object #creates the pcf8574 object
     expAdd: uint8
     blockk: ptr I2cInst
-    data: byte       # shadow: physical value of the output latch       # [~]
-    inMask: byte     # pins used as inputs, always written at 1         # [+]
-    inverted: bool   # true = active-low logic for writes               # [+]
-    timeoutUs: uint32 # I2C timeout in us, 0 = blocking calls           # [+]
+    data: byte       # shadow: physical value of the output latch
+    inMask: byte     # pins used as inputs, always written at 1
+    inverted: bool   # true = active-low logic for writes
+    timeoutUs: uint32 # I2C timeout in us, 0 = blocking calls
 
-func bitMask*(pin: range[0..7]): byte {.inline.} =                      # [+]
-  ## Returns the mask of pin `pin` (0..7): bitMask(3) == p3.            # [+]
-  result = 1'u8 shl pin                                                 # [+]
+func bitMask*(pin: range[0..7]): byte {.inline.} =
+  ## Returns the mask of pin `pin` (0..7): bitMask(3) == p3.
+  result = 1'u8 shl pin
 
-proc busWrite(self: var Pcf8574; value: byte): bool =                   # [+]
-  self.data = value or self.inMask                                      # [+]
-  let res =                                                             # [+]
-    if self.timeoutUs == 0:                                             # [+]
-      writeBlocking(self.blockk, self.expAdd.I2cAddress, addr self.data, 1, false) # [+]
-    else:                                                               # [+]
-      writeTimeoutUs(self.blockk, self.expAdd.I2cAddress, addr self.data, 1, false, # [+]
-                     self.timeoutUs.cuint)                              # [+]
-  result = res == 1                                                     # [+]
+proc busWrite(self: var Pcf8574; value: byte): bool =
+  self.data = value or self.inMask
+  let res =
+    if self.timeoutUs == 0:
+      writeBlocking(self.blockk, self.expAdd.I2cAddress, addr self.data, 1, false)
+    else:
+      writeTimeoutUs(self.blockk, self.expAdd.I2cAddress, addr self.data, 1, false,
+                     self.timeoutUs.cuint)
+  result = res == 1
 
-proc busRead(self: Pcf8574; value: var byte): bool =                    # [+]
-  let res =                                                             # [+]
-    if self.timeoutUs == 0:                                             # [+]
-      readBlocking(self.blockk, self.expAdd.I2cAddress, addr value, 1, false) # [+]
-    else:                                                               # [+]
-      readTimeoutUs(self.blockk, self.expAdd.I2cAddress, addr value, 1, false, # [+]
-                    self.timeoutUs.cuint)                               # [+]
-  result = res == 1                                                     # [+]
+proc busRead(self: Pcf8574; value: var byte): bool =
+  let res =
+    if self.timeoutUs == 0:
+      readBlocking(self.blockk, self.expAdd.I2cAddress, addr value, 1, false)
+    else:
+      readTimeoutUs(self.blockk, self.expAdd.I2cAddress, addr value, 1, false,
+                    self.timeoutUs.cuint)
+  result = res == 1
 
-proc writeByte*(self: var Pcf8574; data: byte; inverse: bool): bool {.discardable.} = # [~]
-  ## Writes the whole port; `inverse` = true writes `not data`.         # [~]
-  ## Returns false if the chip did not answer.                          # [~]
-  result = self.busWrite(if inverse: not data else: data)               # [~]
+proc writeByte*(self: var Pcf8574; data: byte; inverse: bool): bool {.discardable.} =
+  ## Writes the whole port; `inverse` = true writes `not data`.
+  ## Returns false if the chip did not answer.
+  result = self.busWrite(if inverse: not data else: data)
 
-proc writeByte*(self: var Pcf8574; data: byte): bool {.discardable.} =  # [+]
-  ## Writes the whole port using the polarity chosen in initExpander.   # [+]
-  result = self.writeByte(data, self.inverted)                          # [+]
+proc writeByte*(self: var Pcf8574; data: byte): bool {.discardable.} =
+  ## Writes the whole port using the polarity chosen in initExpander.
+  result = self.writeByte(data, self.inverted)
 
-proc writeBit*(self: var Pcf8574, pin: uint8, value: bool): bool {.discardable.} = # [~]
-  ## Turns on/off the pin(s) in the mask `pin` (p0..p7, or p0 or p3...). # [~]
-  ## The other pins are not touched.                                    # [~]
-  if value xor self.inverted: # true -> the pin must go HIGH            # [~]
-    result = self.busWrite(self.data or pin)                            # [~]
-  else:                                                                 # [~]
-    result = self.busWrite(self.data and not pin)                       # [~]
+proc writeBit*(self: var Pcf8574, pin: uint8, value: bool): bool {.discardable.} =
+  ## Turns on/off the pin(s) in the mask `pin` (p0..p7, or p0 or p3...).
+  ## The other pins are not touched.
+  if value xor self.inverted: # true -> the pin must go HIGH
+    result = self.busWrite(self.data or pin)
+  else:
+    result = self.busWrite(self.data and not pin)
 
-proc toggleBit*(self: var Pcf8574, pin: uint8): bool {.discardable.} =  # [+]
-  ## Inverts the state of the pin(s) in the mask `pin`.                 # [+]
-  result = self.busWrite(self.data xor pin)                             # [+]
+proc toggleBit*(self: var Pcf8574, pin: uint8): bool {.discardable.} =
+  ## Inverts the state of the pin(s) in the mask `pin`.
+  result = self.busWrite(self.data xor pin)
 
-proc tryReadByte*(self: Pcf8574; value: var byte): bool =               # [+]
-  ## Reads the real level of the 8 pins in `value`.                    # [+]
-  ## Returns false (and value = 0) if the chip did not answer.          # [+]
-  result = self.busRead(value)                                          # [+]
-  if not result: value = 0                                              # [+]
+proc tryReadByte*(self: Pcf8574; value: var byte): bool =
+  ## Reads the real level of the 8 pins in `value`.
+  ## Returns false (and value = 0) if the chip did not answer.
+  result = self.busRead(value)
+  if not result: value = 0
 
-proc readByte*(self: Pcf8574): byte =                                   # [~]
-  ## Reads the real level of the 8 pins (0 if the chip did not answer). # [~]
-  discard self.tryReadByte(result)                                      # [~]
+proc readByte*(self: Pcf8574): byte =
+  ## Reads the real level of the 8 pins (0 if the chip did not answer).
+  discard self.tryReadByte(result)
 
-proc readBit*(self: Pcf8574; pin: uint8): bool =                        # [~]
-  ## True if (at least one of) the pin(s) in `pin` is HIGH.             # [+]
+proc readBit*(self: Pcf8574; pin: uint8): bool =
+  ## True if (at least one of) the pin(s) in `pin` is HIGH.
   let bitValue: byte = self.readByte()
-  result = (bitValue and pin) != 0                                      # [~]
+  result = (bitValue and pin) != 0
 
-proc setLow*(self: var Pcf8574): bool {.discardable.} = #set data 0x00 all 0 # [~]
-  result = self.busWrite(0x00)                                          # [~]
+proc setLow*(self: var Pcf8574): bool {.discardable.} = #set data 0x00 all 0
+  result = self.busWrite(0x00)
 
-proc setHigh*(self: var Pcf8574): bool {.discardable.} = #set data 0xff all 1 # [~]
-  result = self.busWrite(0xFF)                                          # [~]
+proc setHigh*(self: var Pcf8574): bool {.discardable.} = #set data 0xff all 1
+  result = self.busWrite(0xFF)
 
-proc setInput*(self: var Pcf8574; pins: byte): bool {.discardable.} =   # [+]
-  ## Declares the pins in the mask `pins` as inputs: they are written   # [+]
-  ## at 1 now and kept at 1 by every following write.                   # [+]
-  self.inMask = self.inMask or pins                                     # [+]
-  result = self.busWrite(self.data)                                     # [+]
+proc setInput*(self: var Pcf8574; pins: byte): bool {.discardable.} =
+  ## Declares the pins in the mask `pins` as inputs: they are written
+  ## at 1 now and kept at 1 by every following write.
+  self.inMask = self.inMask or pins
+  result = self.busWrite(self.data)
 
-proc setOutput*(self: var Pcf8574; pins: byte) {.inline.} =             # [+]
-  ## The pins in the mask `pins` go back to being outputs               # [+]
-  ## (their level changes at the next write).                           # [+]
-  self.inMask = self.inMask and not pins                                # [+]
+proc setOutput*(self: var Pcf8574; pins: byte) {.inline.} =
+  ## The pins in the mask `pins` go back to being outputs
+  ## (their level changes at the next write).
+  self.inMask = self.inMask and not pins
 
-proc isConnected*(self: Pcf8574): bool =                                # [+]
-  ## True if the chip answers at its address (1 byte read).             # [+]
-  var dummy: byte                                                       # [+]
-  result = self.busRead(dummy)                                          # [+]
+proc isConnected*(self: Pcf8574): bool =
+  ## True if the chip answers at its address (1 byte read).
+  var dummy: byte
+  result = self.busRead(dummy)
 
-func latch*(self: Pcf8574): byte {.inline.} =                           # [+]
-  ## Last value written on the port (physical levels, no I2C traffic).  # [+]
-  result = self.data                                                    # [+]
+func latch*(self: Pcf8574): byte {.inline.} =
+  ## Last value written on the port (physical levels, no I2C traffic).
+  result = self.data
 
-proc initExpander*(blokk: ptr I2cInst; expAdd: uint8 = 0x20;            # [~]
-                   inverted = true; timeoutUs: uint32 = 0): Pcf8574 =   # [~]
-  ## `inverted` = true: active-low writes (default, as in 2.0.0).       # [+]
-  ## `timeoutUs` > 0: I2C calls give up after this time.                # [+]
-  result = Pcf8574(blockk: blokk, expAdd: expAdd, data: 0xFF,           # [~]
-                   inverted: inverted, timeoutUs: timeoutUs)            # [~]
+proc initExpander*(blokk: ptr I2cInst; expAdd: uint8 = 0x20;
+                   inverted = true; timeoutUs: uint32 = 0): Pcf8574 =
+  ## `inverted` = true: active-low writes (default, as in 2.0.0).
+  ## `timeoutUs` > 0: I2C calls give up after this time.
+  result = Pcf8574(blockk: blokk, expAdd: expAdd, data: 0xFF,
+                   inverted: inverted, timeoutUs: timeoutUs)
 
 when isMainModule:
+  import picostdlib
+  import picostdlib/pico/[stdio, time]
+  import picostdlib/hardware/gpio
   stdioInitAll()
   const sda = 2.Gpio
   const scl = 3.Gpio
-  discard init(i2c1, 100_000)                                           # [~]
+  discard init(i2c1, 100_000)
   sda.setFunction(I2C); sda.pullUp()
   scl.setFunction(I2C); scl.pullUp()
-  var exp = initExpander(blokk = i2c1, expAdd = 0x20)                   # [+]
-  while not exp.isConnected():                                          # [+]
-    echo "PCF8574 not found at 0x20"                                    # [+]
-    sleepMs(1000)                                                       # [+]
-  exp.setHigh() # known state: all pins high (LEDs off)                 # [+]
+  var exp = initExpander(blokk = i2c1, expAdd = 0x20)
+  while not exp.isConnected():
+    echo "PCF8574 not found at 0x20"
+    sleepMs(1000)
+  exp.setHigh() # known state: all pins high (LEDs off)
 
   let timeSl: uint32 = 200
   var superCar: uint8 = 0x01
